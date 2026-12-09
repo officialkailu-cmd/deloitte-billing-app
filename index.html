@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Deloitte Billing & Rush Fee Calculator</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; background: #f4f6f9; margin: 0; padding: 20px; color: #222; }
+        .container { max-width: 1080px; margin: auto; background: #fff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+        h2 { color: #1a237e; border-bottom: 2px solid #e8eaf6; padding-bottom: 10px; margin-top: 0; }
+        .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 15px; }
+        .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 15px; }
+        .form-group { display: flex; flex-direction: column; }
+        label { font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #444; }
+        input, select { padding: 8px 10px; border: 1px solid #ccc; border-radius: 5px; font-size: 14px; }
+        .status-bar { background: #fff8e1; border: 1px solid #ffe082; padding: 12px 15px; border-radius: 8px; margin-bottom: 18px; display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
+        .status-option { display: flex; align-items: center; gap: 7px; font-weight: 600; cursor: pointer; margin: 0; }
+        .rush-box { background: #f8f9fa; padding: 14px; border-radius: 8px; border: 1px solid #e0e0e0; margin-bottom: 20px; }
+        .rush-options { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 8px; }
+        .rush-options label { font-weight: normal; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+        .btn-group { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        button { padding: 10px 16px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13.5px; }
+        .btn-primary { background: #1a237e; color: white; }
+        .btn-client { background: #00796b; color: white; }
+        .btn-director { background: #e65100; color: white; }
+        .btn-kc-xl { background: #4527a0; color: white; }
+        .btn-master { background: #2e7d32; color: white; }
+        .btn-monthly { background: #0277bd; color: white; }
+        .info-box { background: #eef4ff; border-left: 4px solid #1a237e; padding: 10px 14px; border-radius: 6px; margin-top: 14px; font-size: 13.5px; display: none; }
+        .monthly-bar { display: flex; gap: 10px; align-items: center; margin-top: 18px; padding-top: 15px; border-top: 1px dashed #ccc; flex-wrap: wrap; }
+        .preview-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 25px; margin-top: 20px; padding-top: 20px; border-top: 1px solid #ddd; }
+        .preview-box { background: #fafafa; padding: 15px; border-radius: 8px; border: 1px solid #e0e0e0; }
+        .preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .toast { position: fixed; bottom: 20px; right: 20px; background: #222; color: #fff; padding: 10px 18px; border-radius: 6px; display: none; font-size: 14px; z-index: 999; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2>Deloitte Billing & Rush Fee Calculator</h2>
+
+    <!-- Job Metadata -->
+    <div class="grid-4">
+        <div class="form-group">
+            <label>Request ID (YYMM prefix, e.g., 2611-xxxx)</label>
+            <input type="text" id="request_id" placeholder="e.g., 2611-2794" oninput="updateSheetPreview()">
+        </div>
+        <div class="form-group">
+            <label>Project Code</label>
+            <input type="text" id="project_code" placeholder="e.g., 320-P00269">
+        </div>
+        <div class="form-group">
+            <label>Client Name</label>
+            <input type="text" id="client_name" value="Deloitte">
+        </div>
+        <div class="form-group">
+            <label>File Name (Optional)</label>
+            <input type="text" id="file_name" placeholder="Optional for Client / Req for KC">
+        </div>
+    </div>
+
+    <!-- Submission Stage: Tentative vs. Final -->
+    <div class="status-bar">
+        <span style="font-weight:700; color:#795548;">Billing Stage:</span>
+        <label class="status-option">
+            <input type="checkbox" id="chk_tentative" checked onchange="toggleStage('Tentative')">
+            Tentative (Initial Estimate — Do NOT save to Sheet)
+        </label>
+        <label class="status-option">
+            <input type="checkbox" id="chk_final" onchange="toggleStage('Final')">
+            Final (Completed Work — Save to Monthly Sheet)
+        </label>
+        <span id="target_sheet_badge" style="margin-left:auto; font-size:13px; font-weight:600; color:#1a237e;">
+            Target Sheet: 2026 November
+        </span>
+    </div>
+
+    <!-- Schedule (IST Input) & Complexity -->
+    <div class="grid-3">
+        <div class="form-group">
+            <label>Submission Time (IST)</label>
+            <input type="datetime-local" id="sub_time_ist" onchange="autoDetectRushFromIST(); updateSheetPreview();">
+        </div>
+        <div class="form-group">
+            <label>Deadline Time (IST)</label>
+            <input type="datetime-local" id="due_time_ist" onchange="autoDetectRushFromIST()">
+        </div>
+        <div class="form-group">
+            <label>Complexity (Default: High)</label>
+            <select id="complexity">
+                <option value="Medium">Medium (30 mins/slide)</option>
+                <option value="High" selected>High (45 mins/slide)</option>
+                <option value="Very High">Very High (60 mins/slide)</option>
+            </select>
+        </div>
+    </div>
+
+    <!-- Volume & Rate -->
+    <div class="grid-3">
+        <div class="form-group">
+            <label>Enter ASG PP</label>
+            <input type="number" step="0.1" id="asg_pp" placeholder="e.g., 50">
+        </div>
+        <div class="form-group">
+            <label>Enter No. of Slides</label>
+            <input type="number" step="0.1" id="slides" placeholder="e.g., 23">
+        </div>
+        <div class="form-group">
+            <label>Hourly Rate ($)</label>
+            <input type="number" id="rate" value="29">
+        </div>
+    </div>
+
+    <!-- Rush Fee Conditions -->
+    <div class="rush-box">
+        <label>Rush Fee Conditions (Auto-detected from IST→AST conversion; editable manually):</label>
+        <div class="rush-options">
+            <label><input type="checkbox" id="rush_6_8"> 6–8 Hours Rush (+50%)</label>
+            <label><input type="checkbox" id="rush_8_12"> 8–12 Hours Rush (+25%)</label>
+            <label><input type="checkbox" id="rush_overnight"> Overnight Rush (+40%)</label>
+            <label><input type="checkbox" id="rush_sat"> Saturday Rush (+25%)</label>
+            <label><input type="checkbox" id="rush_sun"> Sunday Rush (+50%)</label>
+            <label style="margin-left:auto; color:#00796b; font-weight:600;">
+                <input type="checkbox" id="include_file_client"> Include File Name in Client Table
+            </label>
+        </div>
+    </div>
+
+    <!-- Main Action Buttons -->
+    <div class="btn-group">
+        <button class="btn-primary" onclick="processBilling(true)">Calculate & Process</button>
+        <button class="btn-client" onclick="copyRichTable('client_table_container')">📋 Copy Client Output</button>
+        <button class="btn-director" onclick="copyRichTable('director_table_container')">📋 Copy KC Approval Table</button>
+        <button class="btn-kc-xl" onclick="downloadKCExcel()">📊 Download KC Excel</button>
+        <button class="btn-master" onclick="window.location.href='/download-master-excel'">📥 Master Workbook (.xlsx)</button>
+    </div>
+
+    <!-- Monthly Sheet Report Export -->
+    <div class="monthly-bar">
+        <label style="margin:0;"><strong>Monthly Sheet Report (YYYY MonthName):</strong></label>
+        <input type="text" id="report_sheet_name" placeholder="e.g., 2026 November or 2026 December" style="width:260px;">
+        <button class="btn-monthly" onclick="downloadMonthlyReport()">📅 Download Monthly Sheet (.xlsx)</button>
+    </div>
+
+    <!-- Conversion & Save Status Info -->
+    <div class="info-box" id="time_info_box">
+        <div id="save_status_text" style="font-weight:700; margin-bottom:4px;"></div>
+        <div id="ast_conversion_text"></div>
+        <div id="cutoff_note" style="color: #d32f2f; font-weight: 600; margin-top: 4px;"></div>
+    </div>
+
+    <!-- Live Formatted Previews -->
+    <div class="preview-grid" id="preview_section" style="display:none;">
+        <div class="preview-box">
+            <div class="preview-header">
+                <strong>Client Email Table (Paste directly into Gmail)</strong>
+                <button class="btn-client" style="padding:5px 10px; font-size:12px;" onclick="copyRichTable('client_table_container')">Copy Table</button>
+            </div>
+            <div id="client_table_container"></div>
+        </div>
+
+        <div class="preview-box">
+            <div class="preview-header">
+                <strong>KC Internal Approval Table</strong>
+                <button class="btn-director" style="padding:5px 10px; font-size:12px;" onclick="copyRichTable('director_table_container')">Copy Table</button>
+            </div>
+            <div id="director_table_container"></div>
+        </div>
+    </div>
+</div>
+
+<div class="toast" id="toast">Copied to clipboard!</div>
+
+<script>
+const MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+];
+
+function toggleStage(chosen) {
+    const chkTentative = document.getElementById("chk_tentative");
+    const chkFinal = document.getElementById("chk_final");
+    if (chosen === "Tentative") {
+        if (chkTentative.checked) {
+            chkFinal.checked = false;
+        } else if (!chkFinal.checked) {
+            chkTentative.checked = true;
+        }
+    } else {
+        if (chkFinal.checked) {
+            chkTentative.checked = false;
+        } else if (!chkTentative.checked) {
+            chkFinal.checked = true;
+        }
+    }
+}
+
+function deriveSheetName() {
+    const reqId = (document.getElementById("request_id").value || "").trim();
+    const match = reqId.match(/^(\d{2})(\d{2})/);
+    if (match) {
+        const year = 2000 + parseInt(match[1], 10);
+        const monthIdx = parseInt(match[2], 10) - 1;
+        if (monthIdx >= 0 && monthIdx < 12) {
+            return `${year} ${MONTH_NAMES[monthIdx]}`;
+        }
+    }
+    const subIst = document.getElementById("sub_time_ist").value;
+    if (subIst && subIst.includes("-")) {
+        const parts = subIst.split("-");
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10) - 1;
+        if (!isNaN(y) && m >= 0 && m < 12) {
+            return `${y} ${MONTH_NAMES[m]}`;
+        }
+    }
+    const now = new Date();
+    return `${now.getFullYear()} ${MONTH_NAMES[now.getMonth()]}`;
+}
+
+function updateSheetPreview() {
+    const sheetName = deriveSheetName();
+    document.getElementById("target_sheet_badge").innerText = `Target Sheet: ${sheetName}`;
+    const reportInput = document.getElementById("report_sheet_name");
+    if (!reportInput.value.trim()) {
+        reportInput.placeholder = sheetName;
+    }
+}
+
+function getPayload(saveRecord = false) {
+    const isFinal = document.getElementById("chk_final").checked;
+    return {
+        status: isFinal ? "Final" : "Tentative",
+        request_id: document.getElementById("request_id").value,
+        project_code: document.getElementById("project_code").value,
+        client_name: document.getElementById("client_name").value,
+        file_name: document.getElementById("file_name").value,
+        sub_time_ist: document.getElementById("sub_time_ist").value,
+        due_time_ist: document.getElementById("due_time_ist").value,
+        complexity: document.getElementById("complexity").value,
+        asg_pp: document.getElementById("asg_pp").value || 0,
+        slides: document.getElementById("slides").value || 0,
+        rate: document.getElementById("rate").value || 29,
+        rush_6_8: document.getElementById("rush_6_8").checked,
+        rush_8_12: document.getElementById("rush_8_12").checked,
+        rush_overnight: document.getElementById("rush_overnight").checked,
+        rush_sat: document.getElementById("rush_sat").checked,
+        rush_sun: document.getElementById("rush_sun").checked,
+        save_record: saveRecord
+    };
+}
+
+function istStringToASTDate(istStr) {
+    if (!istStr) return null;
+    const [datePart, timePart] = istStr.split("T");
+    const [y, m, d] = datePart.split("-").map(Number);
+    const [hh, mm] = timePart.split(":").map(Number);
+    const istAsUTCms = Date.UTC(y, m - 1, d, hh, mm, 0);
+    const astAsUTCms = istAsUTCms - (9.5 * 60 * 60 * 1000);
+    return new Date(astAsUTCms);
+}
+
+function autoDetectRushFromIST() {
+    const subIstStr = document.getElementById("sub_time_ist").value;
+    const dueIstStr = document.getElementById("due_time_ist").value;
+    if (!subIstStr || !dueIstStr) return;
+
+    let subAst = istStringToASTDate(subIstStr);
+    let dueAst = istStringToASTDate(dueIstStr);
+
+    if (subAst.getUTCHours() >= 17) {
+        subAst.setUTCDate(subAst.getUTCDate() + 1);
+        subAst.setUTCHours(8, 0, 0, 0);
+    }
+
+    const diffHours = (dueAst - subAst) / (1000 * 60 * 60);
+    document.getElementById("rush_6_8").checked = (diffHours > 0 && diffHours <= 8);
+    document.getElementById("rush_8_12").checked = (diffHours > 8 && diffHours <= 12);
+    document.getElementById("rush_sat").checked = (dueAst.getUTCDay() === 6 || subAst.getUTCDay() === 6);
+    document.getElementById("rush_sun").checked = (dueAst.getUTCDay() === 0 || subAst.getUTCDay() === 0);
+}
+
+async function processBilling(saveRecord) {
+    const payload = getPayload(saveRecord);
+    const res = await fetch("/calculate", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+
+    document.getElementById("report_sheet_name").value = d.sheet_name;
+    document.getElementById("preview_section").style.display = "grid";
+
+    const infoBox = document.getElementById("time_info_box");
+    infoBox.style.display = "block";
+    const statusEl = document.getElementById("save_status_text");
+    statusEl.innerText = d.save_message;
+    statusEl.style.color = d.saved ? "#2e7d32" : "#b26a00";
+
+    if (d.sub_ast_display || d.due_ast_display) {
+        document.getElementById("ast_conversion_text").innerHTML =
+            `<strong>Converted AST:</strong> Submission: <b>${d.sub_ast_display || "-"}</b> | Deadline: <b>${d.due_ast_display || "-"}</b> | Effective Submission: <b>${d.effective_sub || "-"}</b>`;
+        document.getElementById("cutoff_note").innerText = d.cutoff_applied
+            ? `5:00 PM AST Cutoff Applied: Rolled over to 8:00 AM AST next day (Turnaround: ${d.turnaround_hours} hrs).`
+            : (d.effective_sub ? `Turnaround from Effective AST Submission: ${d.turnaround_hours} hrs` : "");
+    } else {
+        document.getElementById("ast_conversion_text").innerHTML = "";
+        document.getElementById("cutoff_note").innerText = "";
+    }
+
+    const includeFile = document.getElementById("include_file_client").checked && d.file_name.trim() !== "";
+    const fileRowClient = includeFile
+        ? `<tr><td style="border:1px solid #000; padding:5px 10px; font-weight:bold; text-align:left;">File Name</td><td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.file_name}</td></tr>`
+        : "";
+
+    document.getElementById("client_table_container").innerHTML = `
+        <table style="border-collapse:collapse; font-family:Calibri, Arial, sans-serif; font-size:14px; width:340px; color:#000;">
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; font-weight:bold; text-align:left;">Req ID</td>
+                <td style="border:1px solid #000; padding:5px 10px; font-weight:bold; text-align:center;">${d.request_id}</td>
+            </tr>
+            ${fileRowClient}
+            <tr style="background-color:#8DB4E2; font-weight:bold;">
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Hours</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.base_hours.toFixed(1)}</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">6-8 Hours Rush fee%</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.r_6_8}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">8-12 hours Rush fee %</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.r_8_12}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Overnight Rush Fee%</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.r_overnight}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Saturday Rush fee %</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.r_sat}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Sunday Rush fees %</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.r_sun}%</td>
+            </tr>
+            <tr style="background-color:#D9D9D9; font-weight:bold;">
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Total rush fees%</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.total_rush_pct}%</td>
+            </tr>
+            <tr style="background-color:#8DB4E2;">
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Hours including Rush fees</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">${d.final_hours.toFixed(1)}</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">Rate</td>
+                <td style="border:1px solid #000; padding:5px 10px; text-align:center;">$${d.rate}</td>
+            </tr>
+            <tr style="background-color:#D9D9D9; font-weight:bold; font-size:15px;">
+                <td style="border:1px solid #000; padding:6px 10px; text-align:center;">Amount</td>
+                <td style="border:1px solid #000; padding:6px 10px; text-align:center;">$${d.amount}</td>
+            </tr>
+        </table>
+    `;
+
+    document.getElementById("director_table_container").innerHTML = `
+        <table style="border-collapse:collapse; font-family:Calibri, Arial, sans-serif; font-size:13.5px; width:460px; color:#000;">
+            <tr><td style="border:1px solid #000; padding:4px 8px; text-align:center;">Client Name</td><td colspan="2" style="border:1px solid #000; padding:4px 8px;">${d.client_name}</td></tr>
+            <tr><td style="border:1px solid #000; padding:4px 8px; text-align:center;">Req ID</td><td colspan="2" style="border:1px solid #000; padding:4px 8px;">${d.request_id}</td></tr>
+            <tr><td style="border:1px solid #000; padding:4px 8px; text-align:center;">File Name</td><td colspan="2" style="border:1px solid #000; padding:4px 8px;">${d.file_name}</td></tr>
+            <tr><td style="border:1px solid #000; padding:4px 8px; text-align:center;">Project Code</td><td colspan="2" style="border:1px solid #000; padding:4px 8px;">${d.project_code}</td></tr>
+            <tr>
+                <td style="padding:4px;"></td>
+                <td style="padding:4px; font-weight:bold; text-align:center;">Enter ASG PP</td>
+                <td style="padding:4px; font-weight:bold; text-align:center; color:#FF0000;">Enter %</td>
+            </tr>
+            <tr>
+                <td style="padding:4px;"></td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#E26B0A; font-weight:bold; text-align:center;">${d.asg_pp.toFixed(1)}</td>
+                <td style="padding:4px;"></td>
+            </tr>
+            <tr>
+                <td style="padding:4px 8px; font-weight:bold; text-align:center;">Based on SPP</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#4BACC6; text-align:center;">Hours</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#4BACC6; font-weight:bold; text-align:center;">${d.hours_spp.toFixed(1)}</td>
+            </tr>
+            <tr><td colspan="3" style="height:12px;"></td></tr>
+            <tr>
+                <td></td>
+                <td style="padding:4px; font-weight:bold; text-align:center;">Enter No of slides</td>
+                <td></td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#E26B0A; font-weight:bold; text-align:center;">${d.slides.toFixed(1)}</td>
+                <td></td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#D9E1F2; font-weight:bold;">No.of slides</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.slides.toFixed(1)}</td>
+            </tr>
+            <tr>
+                <td style="padding:4px 8px; font-weight:bold; text-align:center;">${d.rate_label}</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#D9E1F2; font-weight:bold;">Mins/slide</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.mins_per_slide}</td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#D9E1F2; font-weight:bold;">Total minutes</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.total_mins}</td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#4BACC6; font-weight:bold;">Total hours</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#4BACC6; font-weight:bold; text-align:center;">${d.hours_slides.toFixed(2)}</td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">MATCH</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.match_pct}%</td>
+            </tr>
+            <tr><td colspan="3" style="height:10px;"></td></tr>
+            <tr>
+                <td></td>
+                <td style="padding:4px; font-weight:bold; text-align:center;">AVERAGE</td>
+                <td></td>
+            </tr>
+            <tr>
+                <td style="padding:4px 8px; font-weight:bold; text-align:center;">Rules</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#8DB4E2; text-align:center;">Hours</td>
+                <td style="border:1px solid #000; padding:4px 8px; background-color:#8DB4E2; font-weight:bold; text-align:center;">${d.base_hours.toFixed(1)}</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">50%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">6-8 Hours Rush fee%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.r_6_8}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">25%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">8-12 hours Rush fee %</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.r_8_12}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">40%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Overnight Rush Fee%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.r_overnight}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">25%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Saturday Rush fee %</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.r_sat}%</td>
+            </tr>
+            <tr>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">50%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Sunday Rush fees %</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.r_sun}%</td>
+            </tr>
+            <tr style="background-color:#D9D9D9; font-weight:bold;">
+                <td style="background:#fff;"></td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Total rush fees%</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.total_rush_pct}%</td>
+            </tr>
+            <tr style="background-color:#8DB4E2;">
+                <td style="background:#fff;"></td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Hours including Rush fees</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">${d.final_hours.toFixed(1)}</td>
+            </tr>
+            <tr>
+                <td></td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">Rate</td>
+                <td style="border:1px solid #000; padding:4px 8px; text-align:center;">$${d.rate}</td>
+            </tr>
+            <tr style="background-color:#D9D9D9; font-weight:bold; font-size:14.5px;">
+                <td style="background:#fff;"></td>
+                <td style="border:1px solid #000; padding:5px 8px; text-align:center;">Amount</td>
+                <td style="border:1px solid #000; padding:5px 8px; text-align:center;">$${d.amount}</td>
+            </tr>
+        </table>
+    `;
+}
+
+async function copyRichTable(containerId) {
+    const container = document.getElementById(containerId);
+    if (!container.innerHTML.trim()) {
+        alert("Please click 'Calculate & Process' first.");
+        return;
+    }
+    const htmlBlob = new Blob([container.innerHTML], { type: "text/html" });
+    const textBlob = new Blob([container.innerText], { type: "text/plain" });
+    await navigator.clipboard.write([
+        new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })
+    ]);
+    const toast = document.getElementById("toast");
+    toast.style.display = "block";
+    setTimeout(() => { toast.style.display = "none"; }, 2500);
+}
+
+async function downloadKCExcel() {
+    const payload = getPayload(false);
+    const res = await fetch("/download-director-excel", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+    });
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `KC_Approval_${payload.status}_${payload.request_id || "Deloitte"}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
+function downloadMonthlyReport() {
+    const sheetVal = document.getElementById("report_sheet_name").value.trim();
+    const query = sheetVal ? `?sheet=${encodeURIComponent(sheetVal)}` : "";
+    window.location.href = `/download-monthly-report${query}`;
+}
+
+updateSheetPreview();
+</script>
+</body>
+</html>
