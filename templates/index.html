@@ -39,7 +39,6 @@
 <div class="container">
     <h2>Deloitte Billing & Rush Fee Calculator</h2>
 
-    <!-- Job Metadata -->
     <div class="grid-4">
         <div class="form-group">
             <label>Request ID (YYMM prefix, e.g., 2611-xxxx)</label>
@@ -59,7 +58,6 @@
         </div>
     </div>
 
-    <!-- Submission Stage: Tentative vs. Final -->
     <div class="status-bar">
         <span style="font-weight:700; color:#795548;">Billing Stage:</span>
         <label class="status-option">
@@ -75,16 +73,15 @@
         </span>
     </div>
 
-    <!-- Schedule (Flexible IST Paste/Input) & Complexity -->
     <div class="grid-3">
         <div class="form-group">
             <label>Submission Time (IST — Paste or Type)</label>
-            <input type="text" id="sub_time_ist" placeholder="e.g., 1st Jan 2026 6:17 PM" oninput="onTimeChanged()" onchange="onTimeChanged()">
-            <span class="hint">Supports: 1st Jan 2026 6:17 PM, 27 Nov 2026 4:53 PM, 2026-12-10 15:47</span>
+            <input type="text" id="sub_time_ist" placeholder="e.g., 11th Dec 2026 10:00 PM" oninput="onTimeChanged()" onchange="onTimeChanged()">
+            <span class="hint">Supports: 11th Dec 2026 10:00 PM, 10PM, 1st Jan 2026 6:17 PM</span>
         </div>
         <div class="form-group">
             <label>Deadline Time (IST — Paste or Type)</label>
-            <input type="text" id="due_time_ist" placeholder="e.g., 2nd Jan 2026 11:00 AM" oninput="onTimeChanged()" onchange="onTimeChanged()">
+            <input type="text" id="due_time_ist" placeholder="e.g., 12th Dec 2026 05:00 AM" oninput="onTimeChanged()" onchange="onTimeChanged()">
             <span class="hint">Auto-detects all applicable rush fees from IST times</span>
         </div>
         <div class="form-group">
@@ -97,7 +94,6 @@
         </div>
     </div>
 
-    <!-- Volume & Rate -->
     <div class="grid-3">
         <div class="form-group">
             <label>Enter ASG PP</label>
@@ -113,7 +109,6 @@
         </div>
     </div>
 
-    <!-- Rush Fee Conditions -->
     <div class="rush-box">
         <label>Rush Fee Conditions (Auto-detected from dates + manually editable; all checked conditions add together):</label>
         <div class="rush-options">
@@ -128,7 +123,6 @@
         </div>
     </div>
 
-    <!-- Main Action Buttons -->
     <div class="btn-group">
         <button class="btn-primary" onclick="processBilling(true)">Calculate & Process</button>
         <button class="btn-clear" onclick="clearFormInputs()">🧹 Clear</button>
@@ -138,21 +132,18 @@
         <button class="btn-master" onclick="window.location.href='/download-master-excel'">📥 Master Workbook (.xlsx)</button>
     </div>
 
-    <!-- Monthly Sheet Report Export -->
     <div class="monthly-bar">
         <label style="margin:0;"><strong>Monthly Sheet Report (YYYY MonthName):</strong></label>
         <input type="text" id="report_sheet_name" placeholder="e.g., 2026 November or 2026 December" style="width:260px;">
         <button class="btn-monthly" onclick="downloadMonthlyReport()">📅 Download Monthly Sheet (.xlsx)</button>
     </div>
 
-    <!-- Conversion & Save Status Info -->
     <div class="info-box" id="time_info_box">
         <div id="save_status_text" style="font-weight:700; margin-bottom:4px;"></div>
         <div id="ast_conversion_text"></div>
         <div id="cutoff_note" style="color: #d32f2f; font-weight: 600; margin-top: 4px;"></div>
     </div>
 
-    <!-- Live Formatted Previews -->
     <div class="preview-grid" id="preview_section" style="display:none;">
         <div class="preview-box">
             <div class="preview-header">
@@ -201,12 +192,12 @@ function parseFlexibleISTToAST(rawStr) {
         .replace(/\b(\d{1,2})(st|nd|rd|th)\b/gi, "$1")
         .replace(/,/g, " ")
         .replace(/\b(IST|AST)\b/gi, "")
+        .replace(/(^|\s)(\d{1,2})\s*(AM|PM)\b/gi, "$1$2:00 $3")
         .replace(/\s+/g, " ")
         .trim();
 
     let year, monthIdx, day, hour = 0, minute = 0;
 
-    // Pattern 1: "1 Jan 2026 6:17 PM" or "1 January 2026 18:17"
     let m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
     if (m) {
         day = parseInt(m[1], 10);
@@ -219,7 +210,6 @@ function parseFlexibleISTToAST(rawStr) {
         if (ampm === "AM" && hour === 12) hour = 0;
     }
 
-    // Pattern 2: "2026-12-10 15:47" or "2026-12-10T15:47" or "2026-12-10 03:47 PM"
     if (monthIdx === undefined) {
         m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[T\s]+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
         if (m) {
@@ -234,7 +224,6 @@ function parseFlexibleISTToAST(rawStr) {
         }
     }
 
-    // Pattern 3: "10/12/2026 18:30" or "10-12-2026 6:30 PM" (DD/MM/YYYY)
     if (monthIdx === undefined) {
         m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
         if (m) {
@@ -251,7 +240,6 @@ function parseFlexibleISTToAST(rawStr) {
 
     if (monthIdx === undefined || isNaN(year) || isNaN(day)) return null;
     const istUTCms = Date.UTC(year, monthIdx, day, hour, minute, 0);
-    // AST (UTC-4) is 9.5 hours behind IST (UTC+5:30)
     return new Date(istUTCms - (9.5 * 60 * 60 * 1000));
 }
 
@@ -408,12 +396,7 @@ function getPayload(saveRecord = false) {
 }
 
 async function processBilling(saveRecord) {
-    // Ensure auto-detection runs if dates are present and no rush box was manually ticked yet
-    const anyChecked = ["rush_6_8", "rush_8_12", "rush_overnight", "rush_sat", "rush_sun"]
-        .some(id => document.getElementById(id).checked);
-    if (!anyChecked) {
-        autoDetectRushFromIST();
-    }
+    autoDetectRushFromIST();
 
     const payload = getPayload(saveRecord);
     const res = await fetch("/calculate", {
