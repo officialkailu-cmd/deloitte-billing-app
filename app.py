@@ -90,19 +90,13 @@ def github_push_master_excel(commit_msg: str):
 
 
 def parse_flexible_datetime(dt_text: str):
-    """
-    Parses flexible pasted or typed date-time strings including:
-    '11th Dec 2026 10PM', '12th Dec 2026 5AM', '1st Jan 2026 6:17 PM',
-    '27 Nov 2026 4:53 PM', '2026-12-10 15:47', '10/12/2026 18:30'
-    """
     if not dt_text or not str(dt_text).strip():
         return None
 
     s = str(dt_text).strip()
     s = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
     s = s.replace(",", " ")
-    s = re.sub(r"\b(IST|AST)\b", "", s, flags=re.IGNORECASE)
-    # Normalize hour-only AM/PM like "10PM" or "5 AM" -> "10:00 PM" / "5:00 AM"
+    s = re.sub(r"\b(IST|AST|EST)\b", "", s, flags=re.IGNORECASE)
     s = re.sub(r"(?<!\d)(\d{1,2})\s*(AM|PM)\b", r"\1:00 \2", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+", " ", s).strip()
 
@@ -222,7 +216,7 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
             col_letter = openpyxl.utils.get_column_letter(c_idx)
             t_cell.value = f"=SUM({col_letter}{first_data_row}:{col_letter}{last_data_row})"
             t_cell.font = total_font
-            t_cell.number_format = "$#,##0" if col_name == "Total Amount (\$)" else "0.0"
+            t_cell.number_format = "\$#,##0" if col_name == "Total Amount (\$)" else "0.0"
 
     wb.save(MASTER_EXCEL)
     req_label = new_row.get("Request ID") or sheet_name
@@ -237,7 +231,14 @@ def ist_to_ast_naive(naive_ist_dt):
     return aware_ast.replace(tzinfo=None)
 
 
-def detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied: bool) -> dict:
+def detect_multiple_rush_flags(
+    eff_sub_dt,
+    due_ast_dt,
+    cutoff_applied: bool,
+    raw_sub_ist_dt=None,
+    raw_due_ist_dt=None,
+    raw_sub_ast_dt=None
+) -> dict:
     flags = {
         "rush_6_8": False,
         "rush_8_12": False,
@@ -254,7 +255,24 @@ def detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied: bool) -> 
     if 8 < diff_hours <= 12:
         flags["rush_8_12"] = True
 
-    if cutoff_applied or eff_sub_dt.date() < due_ast_dt.date():
+    is_next_day_ast = eff_sub_dt.date() < due_ast_dt.date()
+    sub_before_4pm_ast = (raw_sub_ast_dt.hour < 16) if raw_sub_ast_dt else (eff_sub_dt.hour < 16)
+    cond_before_4pm_next_day = is_next_day_ast and sub_before_4pm_ast
+
+    cond_night_to_morning = False
+    if raw_sub_ist_dt and raw_due_ist_dt:
+        is_next_day_ist = raw_sub_ist_dt.date() < raw_due_ist_dt.date()
+        sub_evening_or_night = (
+            raw_sub_ist_dt.hour >= 16 or
+            (raw_sub_ast_dt is not None and raw_sub_ast_dt.hour >= 16)
+        )
+        due_morning_before_11 = (
+            (is_next_day_ist and raw_due_ist_dt.hour < 11) or
+            (is_next_day_ast and due_ast_dt.hour < 11)
+        )
+        cond_night_to_morning = sub_evening_or_night and due_morning_before_11
+
+    if cond_before_4pm_next_day or cond_night_to_morning:
         flags["rush_overnight"] = True
 
     cur_date = eff_sub_dt.date()
@@ -326,7 +344,14 @@ def compute_metrics(data: dict) -> dict:
         ("rush_sat", 25),
         ("rush_sun", 50),
     ]
-    auto_flags = detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied)
+    auto_flags = detect_multiple_rush_flags(
+        eff_sub_dt,
+        due_ast_dt,
+        cutoff_applied,
+        raw_sub_ist_dt=sub_ist_dt,
+        raw_due_ist_dt=due_ist_dt,
+        raw_sub_ast_dt=sub_ast_dt
+    )
     has_explicit_flags = any(k in data for k, _ in rush_rules)
 
     active_flags = {}
@@ -619,7 +644,7 @@ def download_director_excel():
     c27b.border = border_all
     c27c = ws.cell(27, 3, m["rate"])
     c27c.alignment = align_center
-    c27c.number_format = "$#,##0"
+    c27c.number_format = "\$#,##0"
     c27c.border = border_all
 
     c28b = ws.cell(28, 2, "Amount")
@@ -631,7 +656,7 @@ def download_director_excel():
     c28c.font = font_bold
     c28c.fill = fill_grey
     c28c.alignment = align_center
-    c28c.number_format = "$#,##0"
+    c28c.number_format = "\$#,##0"
     c28c.border = border_all
 
     output = io.BytesIO()
