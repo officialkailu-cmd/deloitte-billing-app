@@ -77,7 +77,6 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
         wb = openpyxl.load_workbook(MASTER_EXCEL)
     else:
         wb = openpyxl.Workbook()
-        # Remove default empty sheet once a named monthly sheet is added
         default_sheet = wb.active
         default_sheet.title = "_temp"
 
@@ -96,7 +95,6 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
     thin = Side(border_style="thin", color="CCCCCC")
     border_cell = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    # Remove any trailing TOTAL row before appending a new record, then re-add TOTAL row at bottom
     last_row = ws.max_row
     if last_row >= 2 and str(ws.cell(last_row, 1).value).strip().upper() == "TOTAL":
         ws.delete_rows(last_row, 1)
@@ -107,7 +105,6 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
         cell.border = border_cell
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Add/refresh TOTAL row at the bottom
     first_data_row = 2
     last_data_row = ws.max_row
     total_row = last_data_row + 1
@@ -141,6 +138,41 @@ def ist_to_ast_naive(dt_str: str):
     return aware_ast.replace(tzinfo=None)
 
 
+def detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied: bool) -> dict:
+    """
+    Evaluates all rush conditions independently so multiple conditions
+    (e.g., Saturday + Overnight + 6-8h) can apply together simultaneously.
+    """
+    flags = {
+        "rush_6_8": False,
+        "rush_8_12": False,
+        "rush_overnight": False,
+        "rush_sat": False,
+        "rush_sun": False,
+    }
+    if not eff_sub_dt or not due_ast_dt:
+        return flags
+
+    diff_hours = (due_ast_dt - eff_sub_dt).total_seconds() / 3600.0
+    if 0 < diff_hours <= 8:
+        flags["rush_6_8"] = True
+    elif 8 < diff_hours <= 12:
+        flags["rush_8_12"] = True
+
+    if cutoff_applied or eff_sub_dt.date() < due_ast_dt.date():
+        flags["rush_overnight"] = True
+
+    cur_date = eff_sub_dt.date()
+    while cur_date <= due_ast_dt.date():
+        if cur_date.weekday() == 5:      # Saturday
+            flags["rush_sat"] = True
+        elif cur_date.weekday() == 6:    # Sunday
+            flags["rush_sun"] = True
+        cur_date += timedelta(days=1)
+
+    return flags
+
+
 def compute_metrics(data: dict) -> dict:
     complexity = data.get("complexity", "High")
     asg_pp = float(data.get("asg_pp") or 0)
@@ -170,13 +202,13 @@ def compute_metrics(data: dict) -> dict:
     sub_ast_display = ""
     due_ast_display = ""
     eff_sub_display = ""
+    eff_sub_dt = None
     cutoff_applied = False
     turnaround_hours = 0.0
 
     if sub_ast_dt:
         sub_ast_display = sub_ast_dt.strftime("%Y-%m-%d %I:%M %p AST")
         eff_sub_dt = sub_ast_dt
-        # Submissions after 5:00 PM (17:00) AST roll over to 8:00 AM AST next day
         if sub_ast_dt.hour >= 17:
             eff_sub_dt = (sub_ast_dt + timedelta(days=1)).replace(hour=8, minute=0, second=0)
             cutoff_applied = True
@@ -186,11 +218,31 @@ def compute_metrics(data: dict) -> dict:
             due_ast_display = due_ast_dt.strftime("%Y-%m-%d %I:%M %p AST")
             turnaround_hours = round((due_ast_dt - eff_sub_dt).total_seconds() / 3600.0, 2)
 
-    r_6_8 = 50 if data.get("rush_6_8") else 0
-    r_8_12 = 25 if data.get("rush_8_12") else 0
-    r_overnight = 40 if data.get("rush_overnight") else 0
-    r_sat = 25 if data.get("rush_sat") else 0
-    r_sun = 50 if data.get("rush_sun") else 0
+    # If caller sends explicit rush flags (e.g., from UI checkboxes), honor all checked ones;
+    # if none were passed explicitly, auto-detect all applicable rush flags from timestamps.
+    has_explicit_flags = any(
+        k in data for k in ["rush_6_8", "rush_8_12", "rush_overnight", "rush_sat", "rush_sun"]
+    )
+    if has_explicit_flags:
+        f_6_8 = bool(data.get("rush_6_8"))
+        f_8_12 = bool(data.get("rush_8_12"))
+        f_overnight = bool(data.get("rush_overnight"))
+        f_sat = bool(data.get("rush_sat"))
+        f_sun = bool(data.get("rush_sun"))
+    else:
+        auto_flags = detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied)
+        f_6_8 = auto_flags["rush_6_8"]
+        f_8_12 = auto_flags["rush_8_12"]
+        f_overnight = auto_flags["rush_overnight"]
+        f_sat = auto_flags["rush_sat"]
+        f_sun = auto_flags["rush_sun"]
+
+    # Every applicable condition contributes its percentage independently
+    r_6_8 = 50 if f_6_8 else 0
+    r_8_12 = 25 if f_8_12 else 0
+    r_overnight = 40 if f_overnight else 0
+    r_sat = 25 if f_sat else 0
+    r_sun = 50 if f_sun else 0
 
     total_rush_pct = r_6_8 + r_8_12 + r_overnight + r_sat + r_sun
     final_hours = base_hours * (1 + (total_rush_pct / 100.0))
@@ -215,6 +267,13 @@ def compute_metrics(data: dict) -> dict:
         "hours_slides": round(hours_slides, 2),
         "match_pct": match_pct,
         "base_hours": round(base_hours, 1),
+        "rush_flags": {
+            "rush_6_8": f_6_8,
+            "rush_8_12": f_8_12,
+            "rush_overnight": f_overnight,
+            "rush_sat": f_sat,
+            "rush_sun": f_sun,
+        },
         "r_6_8": r_6_8,
         "r_8_12": r_8_12,
         "r_overnight": r_overnight,
