@@ -26,12 +26,11 @@ MASTER_COLUMNS = [
     "Deadline (IST)", "Deadline (AST)",
     "Complexity", "ASG PP", "No. of Slides", "Base Hours",
     "Rush 6-8%", "Rush 8-12%", "Rush Overnight%", "Rush Sat%", "Rush Sun%",
-    "Total Rush %", "Final Hours", "Rate ($)", "Total Amount ($)"
+    "Total Rush %", "Final Hours", "Rate (\$)", "Total Amount (\$)"
 ]
 
 
 def github_pull_master_excel():
-    """Downloads the latest MASTER_EXCEL from GitHub if GITHUB_TOKEN is configured."""
     if not GITHUB_TOKEN or not GITHUB_REPO:
         return None
     url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{MASTER_EXCEL}?ref={GITHUB_BRANCH}"
@@ -55,7 +54,6 @@ def github_pull_master_excel():
 
 
 def github_push_master_excel(commit_msg: str):
-    """Pushes the updated MASTER_EXCEL directly back to GitHub so all users stay synced."""
     if not GITHUB_TOKEN or not GITHUB_REPO or not os.path.exists(MASTER_EXCEL):
         return False
 
@@ -92,6 +90,11 @@ def github_push_master_excel(commit_msg: str):
 
 
 def parse_flexible_datetime(dt_text: str):
+    """
+    Parses flexible pasted or typed date-time strings including:
+    '11th Dec 2026 10PM', '12th Dec 2026 5AM', '1st Jan 2026 6:17 PM',
+    '27 Nov 2026 4:53 PM', '2026-12-10 15:47', '10/12/2026 18:30'
+    """
     if not dt_text or not str(dt_text).strip():
         return None
 
@@ -99,6 +102,8 @@ def parse_flexible_datetime(dt_text: str):
     s = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
     s = s.replace(",", " ")
     s = re.sub(r"\b(IST|AST)\b", "", s, flags=re.IGNORECASE)
+    # Normalize hour-only AM/PM like "10PM" or "5 AM" -> "10:00 PM" / "5:00 AM"
+    s = re.sub(r"(?<!\d)(\d{1,2})\s*(AM|PM)\b", r"\1:00 \2", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+", " ", s).strip()
 
     formats = [
@@ -162,7 +167,6 @@ def style_master_sheet(ws):
 
 
 def ensure_master_workbook():
-    """Loads latest MASTER_EXCEL from GitHub or local disk, or initializes a clean workbook."""
     github_pull_master_excel()
     if os.path.exists(MASTER_EXCEL):
         return openpyxl.load_workbook(MASTER_EXCEL)
@@ -214,16 +218,15 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
         if c_idx == 1:
             t_cell.value = "TOTAL"
             t_cell.font = total_font
-        elif col_name in ["Base Hours", "Final Hours", "Total Amount ($)"]:
+        elif col_name in ["Base Hours", "Final Hours", "Total Amount (\$)"]:
             col_letter = openpyxl.utils.get_column_letter(c_idx)
             t_cell.value = f"=SUM({col_letter}{first_data_row}:{col_letter}{last_data_row})"
             t_cell.font = total_font
-            t_cell.number_format = "$#,##0" if col_name == "Total Amount ($)" else "0.0"
+            t_cell.number_format = "$#,##0" if col_name == "Total Amount (\$)" else "0.0"
 
     wb.save(MASTER_EXCEL)
     req_label = new_row.get("Request ID") or sheet_name
-    synced = github_push_master_excel(f"Update billing record: {req_label} ({sheet_name})")
-    return synced
+    return github_push_master_excel(f"Update billing record: {req_label} ({sheet_name})")
 
 
 def ist_to_ast_naive(naive_ist_dt):
@@ -324,15 +327,15 @@ def compute_metrics(data: dict) -> dict:
         ("rush_sun", 50),
     ]
     auto_flags = detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied)
-    use_auto_rush = bool(data.get("auto_rush", False))
+    has_explicit_flags = any(k in data for k, _ in rush_rules)
 
     active_flags = {}
     applied_pcts = []
     for flag_key, pct_val in rush_rules:
-        if use_auto_rush:
-            is_active = bool(auto_flags.get(flag_key)) or bool(data.get(flag_key))
-        else:
+        if has_explicit_flags:
             is_active = bool(data.get(flag_key))
+        else:
+            is_active = bool(auto_flags.get(flag_key))
         active_flags[flag_key] = is_active
         applied_pcts.append(pct_val if is_active else 0)
 
@@ -417,8 +420,8 @@ def calculate():
                 "Rush Sun%": f"{res['r_sun']}%",
                 "Total Rush %": f"{res['total_rush_pct']}%",
                 "Final Hours": res["final_hours"],
-                "Rate ($)": res["rate"],
-                "Total Amount ($)": res["amount"]
+                "Rate (\$)": res["rate"],
+                "Total Amount (\$)": res["amount"]
             }
             synced_github = append_final_record_to_master(res["sheet_name"], new_row)
             saved = True
