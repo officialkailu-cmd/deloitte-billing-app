@@ -191,7 +191,7 @@ function parseFlexibleISTToAST(rawStr) {
     let s = rawStr.trim()
         .replace(/\b(\d{1,2})(st|nd|rd|th)\b/gi, "$1")
         .replace(/,/g, " ")
-        .replace(/\b(IST|AST)\b/gi, "")
+        .replace(/\b(IST|AST|EST)\b/gi, "")
         .replace(/(^|\s)(\d{1,2})\s*(AM|PM)\b/gi, "$1$2:00 $3")
         .replace(/\s+/g, " ")
         .trim();
@@ -255,6 +255,9 @@ function autoDetectRushFromIST() {
     const dueAst = parseFlexibleISTToAST(dueIstStr);
     if (!subAst || !dueAst) return;
 
+    const subIstClock = new Date(subAst.getTime() + (9.5 * 60 * 60 * 1000));
+    const dueIstClock = new Date(dueAst.getTime() + (9.5 * 60 * 60 * 1000));
+
     let effSub = new Date(subAst.getTime());
     let cutoffApplied = false;
     if (effSub.getUTCHours() >= 17) {
@@ -267,12 +270,26 @@ function autoDetectRushFromIST() {
     document.getElementById("rush_6_8").checked = (diffHours > 0 && diffHours <= 8);
     document.getElementById("rush_8_12").checked = (diffHours > 8 && diffHours <= 12);
 
-    const isDifferentDay = (
+    const isNextDayAst = (
         effSub.getUTCFullYear() !== dueAst.getUTCFullYear() ||
         effSub.getUTCMonth() !== dueAst.getUTCMonth() ||
         effSub.getUTCDate() !== dueAst.getUTCDate()
     );
-    document.getElementById("rush_overnight").checked = (cutoffApplied || isDifferentDay);
+    const isNextDayIst = (
+        subIstClock.getUTCFullYear() !== dueIstClock.getUTCFullYear() ||
+        subIstClock.getUTCMonth() !== dueIstClock.getUTCMonth() ||
+        subIstClock.getUTCDate() !== dueIstClock.getUTCDate()
+    );
+
+    const condBefore4PmNextDay = isNextDayAst && (subAst.getUTCHours() < 16);
+    const subEveningOrNight = (subIstClock.getUTCHours() >= 16) || (subAst.getUTCHours() >= 16);
+    const dueMorningBefore11 = (
+        (isNextDayIst && dueIstClock.getUTCHours() < 11) ||
+        (isNextDayAst && dueAst.getUTCHours() < 11)
+    );
+    const condNightToMorning = subEveningOrNight && dueMorningBefore11;
+
+    document.getElementById("rush_overnight").checked = (condBefore4PmNextDay || condNightToMorning);
 
     let sat = false, sun = false;
     let cursor = new Date(Date.UTC(effSub.getUTCFullYear(), effSub.getUTCMonth(), effSub.getUTCDate()));
@@ -282,6 +299,9 @@ function autoDetectRushFromIST() {
         if (cursor.getUTCDay() === 0) sun = true;
         cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
+    if (dueIstClock.getUTCDay() === 6) sat = true;
+    if (dueIstClock.getUTCDay() === 0) sun = true;
+
     document.getElementById("rush_sat").checked = sat;
     document.getElementById("rush_sun").checked = sun;
 }
