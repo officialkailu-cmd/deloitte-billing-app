@@ -12,6 +12,7 @@
         .form-group { display: flex; flex-direction: column; }
         label { font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #444; }
         input, select { padding: 8px 10px; border: 1px solid #ccc; border-radius: 5px; font-size: 14px; }
+        .hint { font-size: 11.5px; color: #666; margin-top: 3px; }
         .status-bar { background: #fff8e1; border: 1px solid #ffe082; padding: 12px 15px; border-radius: 8px; margin-bottom: 18px; display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
         .status-option { display: flex; align-items: center; gap: 7px; font-weight: 600; cursor: pointer; margin: 0; }
         .rush-box { background: #f8f9fa; padding: 14px; border-radius: 8px; border: 1px solid #e0e0e0; margin-bottom: 20px; }
@@ -20,6 +21,7 @@
         .btn-group { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
         button { padding: 10px 16px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13.5px; }
         .btn-primary { background: #1a237e; color: white; }
+        .btn-clear { background: #546e7a; color: white; }
         .btn-client { background: #00796b; color: white; }
         .btn-director { background: #e65100; color: white; }
         .btn-kc-xl { background: #4527a0; color: white; }
@@ -73,15 +75,17 @@
         </span>
     </div>
 
-    <!-- Schedule (IST Input) & Complexity -->
+    <!-- Schedule (Flexible IST Paste/Input) & Complexity -->
     <div class="grid-3">
         <div class="form-group">
-            <label>Submission Time (IST)</label>
-            <input type="datetime-local" id="sub_time_ist" onchange="autoDetectRushFromIST(); updateSheetPreview();">
+            <label>Submission Time (IST — Paste or Type)</label>
+            <input type="text" id="sub_time_ist" placeholder="e.g., 1st Jan 2026 6:17 PM" oninput="updateSheetPreview()">
+            <span class="hint">Supports formats like: 1st Jan 2026 6:17 PM, 27 Nov 2026 4:53 PM, 2026-12-10 15:47</span>
         </div>
         <div class="form-group">
-            <label>Deadline Time (IST)</label>
-            <input type="datetime-local" id="due_time_ist" onchange="autoDetectRushFromIST()">
+            <label>Deadline Time (IST — Paste or Type)</label>
+            <input type="text" id="due_time_ist" placeholder="e.g., 2nd Jan 2026 11:00 AM">
+            <span class="hint">Supports natural date/time or YYYY-MM-DD HH:MM</span>
         </div>
         <div class="form-group">
             <label>Complexity (Default: High)</label>
@@ -111,7 +115,7 @@
 
     <!-- Rush Fee Conditions -->
     <div class="rush-box">
-        <label>Rush Fee Conditions (Auto-detected from IST→AST conversion; editable manually):</label>
+        <label>Rush Fee Conditions (Select any applicable rush conditions; multiple conditions combine automatically):</label>
         <div class="rush-options">
             <label><input type="checkbox" id="rush_6_8"> 6–8 Hours Rush (+50%)</label>
             <label><input type="checkbox" id="rush_8_12"> 8–12 Hours Rush (+25%)</label>
@@ -127,6 +131,7 @@
     <!-- Main Action Buttons -->
     <div class="btn-group">
         <button class="btn-primary" onclick="processBilling(true)">Calculate & Process</button>
+        <button class="btn-clear" onclick="clearFormInputs()">🧹 Clear</button>
         <button class="btn-client" onclick="copyRichTable('client_table_container')">📋 Copy Client Output</button>
         <button class="btn-director" onclick="copyRichTable('director_table_container')">📋 Copy KC Approval Table</button>
         <button class="btn-kc-xl" onclick="downloadKCExcel()">📊 Download KC Excel</button>
@@ -175,6 +180,55 @@ const MONTH_NAMES = [
     "July", "August", "September", "October", "November", "December"
 ];
 
+const MONTH_MAP = {
+    jan: 0, january: 0,
+    feb: 1, february: 1,
+    mar: 2, march: 2,
+    apr: 3, april: 3,
+    may: 4,
+    jun: 5, june: 5,
+    jul: 6, july: 6,
+    aug: 7, august: 7,
+    sep: 8, sept: 8, september: 8,
+    oct: 9, october: 9,
+    nov: 10, november: 10,
+    dec: 11, december: 11
+};
+
+function clearFormInputs() {
+    document.getElementById("request_id").value = "";
+    document.getElementById("project_code").value = "";
+    document.getElementById("client_name").value = "Deloitte";
+    document.getElementById("file_name").value = "";
+    document.getElementById("sub_time_ist").value = "";
+    document.getElementById("due_time_ist").value = "";
+    document.getElementById("complexity").value = "High";
+    document.getElementById("asg_pp").value = "";
+    document.getElementById("slides").value = "";
+    document.getElementById("rate").value = "29";
+
+    document.getElementById("rush_6_8").checked = false;
+    document.getElementById("rush_8_12").checked = false;
+    document.getElementById("rush_overnight").checked = false;
+    document.getElementById("rush_sat").checked = false;
+    document.getElementById("rush_sun").checked = false;
+    document.getElementById("include_file_client").checked = false;
+
+    document.getElementById("chk_tentative").checked = true;
+    document.getElementById("chk_final").checked = false;
+
+    document.getElementById("client_table_container").innerHTML = "";
+    document.getElementById("director_table_container").innerHTML = "";
+    document.getElementById("preview_section").style.display = "none";
+    document.getElementById("time_info_box").style.display = "none";
+    document.getElementById("save_status_text").innerText = "";
+    document.getElementById("ast_conversion_text").innerHTML = "";
+    document.getElementById("cutoff_note").innerText = "";
+
+    updateSheetPreview();
+    showToast("Form cleared! Saved records remain untouched.");
+}
+
 function toggleStage(chosen) {
     const chkTentative = document.getElementById("chk_tentative");
     const chkFinal = document.getElementById("chk_final");
@@ -203,15 +257,17 @@ function deriveSheetName() {
             return `${year} ${MONTH_NAMES[monthIdx]}`;
         }
     }
-    const subIst = document.getElementById("sub_time_ist").value;
-    if (subIst && subIst.includes("-")) {
-        const parts = subIst.split("-");
-        const y = parseInt(parts[0], 10);
-        const m = parseInt(parts[1], 10) - 1;
-        if (!isNaN(y) && m >= 0 && m < 12) {
-            return `${y} ${MONTH_NAMES[m]}`;
+
+    const subIst = (document.getElementById("sub_time_ist").value || "").toLowerCase();
+    for (const [mKey, mIdx] of Object.entries(MONTH_MAP)) {
+        const regex = new RegExp(`\\b${mKey}\\b`, "i");
+        if (regex.test(subIst)) {
+            const yrMatch = subIst.match(/\b(20\d{2})\b/);
+            const yr = yrMatch ? parseInt(yrMatch[1], 10) : new Date().getFullYear();
+            return `${yr} ${MONTH_NAMES[mIdx]}`;
         }
     }
+
     const now = new Date();
     return `${now.getFullYear()} ${MONTH_NAMES[now.getMonth()]}`;
 }
@@ -248,36 +304,6 @@ function getPayload(saveRecord = false) {
     };
 }
 
-function istStringToASTDate(istStr) {
-    if (!istStr) return null;
-    const [datePart, timePart] = istStr.split("T");
-    const [y, m, d] = datePart.split("-").map(Number);
-    const [hh, mm] = timePart.split(":").map(Number);
-    const istAsUTCms = Date.UTC(y, m - 1, d, hh, mm, 0);
-    const astAsUTCms = istAsUTCms - (9.5 * 60 * 60 * 1000);
-    return new Date(astAsUTCms);
-}
-
-function autoDetectRushFromIST() {
-    const subIstStr = document.getElementById("sub_time_ist").value;
-    const dueIstStr = document.getElementById("due_time_ist").value;
-    if (!subIstStr || !dueIstStr) return;
-
-    let subAst = istStringToASTDate(subIstStr);
-    let dueAst = istStringToASTDate(dueIstStr);
-
-    if (subAst.getUTCHours() >= 17) {
-        subAst.setUTCDate(subAst.getUTCDate() + 1);
-        subAst.setUTCHours(8, 0, 0, 0);
-    }
-
-    const diffHours = (dueAst - subAst) / (1000 * 60 * 60);
-    document.getElementById("rush_6_8").checked = (diffHours > 0 && diffHours <= 8);
-    document.getElementById("rush_8_12").checked = (diffHours > 8 && diffHours <= 12);
-    document.getElementById("rush_sat").checked = (dueAst.getUTCDay() === 6 || subAst.getUTCDay() === 6);
-    document.getElementById("rush_sun").checked = (dueAst.getUTCDay() === 0 || subAst.getUTCDay() === 0);
-}
-
 async function processBilling(saveRecord) {
     const payload = getPayload(saveRecord);
     const res = await fetch("/calculate", {
@@ -287,7 +313,15 @@ async function processBilling(saveRecord) {
     });
     const d = await res.json();
 
+    if (d.sub_ist_display) {
+        document.getElementById("sub_time_ist").value = d.sub_ist_display;
+    }
+    if (d.due_ist_display) {
+        document.getElementById("due_time_ist").value = d.due_ist_display;
+    }
+
     document.getElementById("report_sheet_name").value = d.sheet_name;
+    document.getElementById("target_sheet_badge").innerText = `Target Sheet: ${d.sheet_name}`;
     document.getElementById("preview_section").style.display = "grid";
 
     const infoBox = document.getElementById("time_info_box");
@@ -479,6 +513,13 @@ async function processBilling(saveRecord) {
     `;
 }
 
+function showToast(msg) {
+    const toast = document.getElementById("toast");
+    toast.innerText = msg;
+    toast.style.display = "block";
+    setTimeout(() => { toast.style.display = "none"; }, 2500);
+}
+
 async function copyRichTable(containerId) {
     const container = document.getElementById(containerId);
     if (!container.innerHTML.trim()) {
@@ -490,9 +531,7 @@ async function copyRichTable(containerId) {
     await navigator.clipboard.write([
         new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })
     ]);
-    const toast = document.getElementById("toast");
-    toast.style.display = "block";
-    setTimeout(() => { toast.style.display = "none"; }, 2500);
+    showToast("Table copied! Paste directly into Gmail (Ctrl+V).");
 }
 
 async function downloadKCExcel() {
