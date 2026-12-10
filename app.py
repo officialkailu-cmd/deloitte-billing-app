@@ -2,6 +2,8 @@ from flask import Flask, render_template, request, jsonify, send_file
 from datetime import datetime, timedelta
 import calendar
 import re
+import base64
+import requests
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 import pytz
@@ -10,6 +12,10 @@ import os
 
 app = Flask(__name__)
 MASTER_EXCEL = "deloitte_billing_records.xlsx"
+
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "officialkailu-cmd/deloitte-billing-app").strip()
+GITHUB_BRANCH = os.environ.get("GITHUB_BRANCH", "main").strip()
 
 IST = pytz.timezone("Asia/Kolkata")
 AST = pytz.timezone("America/Halifax")
@@ -24,12 +30,68 @@ MASTER_COLUMNS = [
 ]
 
 
+def github_pull_master_excel():
+    """Downloads the latest MASTER_EXCEL from GitHub if GITHUB_TOKEN is configured."""
+    if not GITHUB_TOKEN or not GITHUB_REPO:
+        return None
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{MASTER_EXCEL}?ref={GITHUB_BRANCH}"
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        if resp.status_code == 200:
+            data = resp.json()
+            content_b64 = data.get("content", "")
+            sha = data.get("sha", "")
+            file_bytes = base64.b64decode(content_b64)
+            with open(MASTER_EXCEL, "wb") as f:
+                f.write(file_bytes)
+            return sha
+    except Exception as exc:
+        print("GitHub pull warning:", exc)
+    return None
+
+
+def github_push_master_excel(commit_msg: str):
+    """Pushes the updated MASTER_EXCEL directly back to GitHub so all users stay synced."""
+    if not GITHUB_TOKEN or not GITHUB_REPO or not os.path.exists(MASTER_EXCEL):
+        return False
+
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{MASTER_EXCEL}"
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    sha = None
+    try:
+        get_resp = requests.get(f"{url}?ref={GITHUB_BRANCH}", headers=headers, timeout=15)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+    except Exception:
+        pass
+
+    with open(MASTER_EXCEL, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+
+    payload = {
+        "message": commit_msg,
+        "content": encoded,
+        "branch": GITHUB_BRANCH
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        put_resp = requests.put(url, headers=headers, json=payload, timeout=20)
+        return put_resp.status_code in (200, 201)
+    except Exception as exc:
+        print("GitHub push warning:", exc)
+        return False
+
+
 def parse_flexible_datetime(dt_text: str):
-    """
-    Parses flexible pasted or typed date-time strings such as:
-    '1st Jan 2026 6:17 PM', '27 Nov 2026 4:53 PM', '2026-12-10T15:47',
-    '2026-12-10 15:47', '10/12/2026 18:30', '10-12-2026 6:17 PM'
-    """
     if not dt_text or not str(dt_text).strip():
         return None
 
@@ -64,11 +126,6 @@ def parse_flexible_datetime(dt_text: str):
 
 
 def get_month_sheet_name(request_id: str, sub_dt=None) -> str:
-    """
-    Derives sheet name as 'YYYY MonthName' (e.g., '2026 November', '2026 December')
-    from the first 4 digits (YYMM) of Request ID. Falls back to submission date
-    or current date if Request ID does not match YYMM.
-    """
     cleaned_id = (request_id or "").strip()
     match = re.match(r"^(\d{2})(\d{2})", cleaned_id)
     if match:
@@ -104,13 +161,22 @@ def style_master_sheet(ws):
         ws.column_dimensions[openpyxl.utils.get_column_letter(c_idx)].width = 20
 
 
-def append_final_record_to_master(sheet_name: str, new_row: dict):
+def ensure_master_workbook():
+    """Loads latest MASTER_EXCEL from GitHub or local disk, or initializes a clean workbook."""
+    github_pull_master_excel()
     if os.path.exists(MASTER_EXCEL):
-        wb = openpyxl.load_workbook(MASTER_EXCEL)
-    else:
-        wb = openpyxl.Workbook()
-        default_sheet = wb.active
-        default_sheet.title = "_temp"
+        return openpyxl.load_workbook(MASTER_EXCEL)
+    wb = openpyxl.Workbook()
+    now_sheet = get_month_sheet_name("")
+    ws = wb.active
+    ws.title = now_sheet[:31]
+    style_master_sheet(ws)
+    wb.save(MASTER_EXCEL)
+    return wb
+
+
+def append_final_record_to_master(sheet_name: str, new_row: dict):
+    wb = ensure_master_workbook()
 
     if sheet_name in wb.sheetnames:
         ws = wb[sheet_name]
@@ -120,9 +186,6 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
     else:
         ws = wb.create_sheet(title=sheet_name[:31])
         style_master_sheet(ws)
-
-    if "_temp" in wb.sheetnames and len(wb.sheetnames) > 1:
-        del wb["_temp"]
 
     thin = Side(border_style="thin", color="CCCCCC")
     border_cell = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -158,6 +221,9 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
             t_cell.number_format = "$#,##0" if col_name == "Total Amount ($)" else "0.0"
 
     wb.save(MASTER_EXCEL)
+    req_label = new_row.get("Request ID") or sheet_name
+    synced = github_push_master_excel(f"Update billing record: {req_label} ({sheet_name})")
+    return synced
 
 
 def ist_to_ast_naive(naive_ist_dt):
@@ -169,10 +235,6 @@ def ist_to_ast_naive(naive_ist_dt):
 
 
 def detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied: bool) -> dict:
-    """
-    Evaluates every rush condition independently so any number of rush conditions
-    (1, 2, 3, 4, or all 5) can apply together simultaneously.
-    """
     flags = {
         "rush_6_8": False,
         "rush_8_12": False,
@@ -254,7 +316,6 @@ def compute_metrics(data: dict) -> dict:
             due_ast_display = due_ast_dt.strftime("%Y-%m-%d %I:%M %p AST")
             turnaround_hours = round((due_ast_dt - eff_sub_dt).total_seconds() / 3600.0, 2)
 
-    # Combine all checked/active rush rules without limiting to one or two
     rush_rules = [
         ("rush_6_8", 50),
         ("rush_8_12", 25),
@@ -262,13 +323,16 @@ def compute_metrics(data: dict) -> dict:
         ("rush_sat", 25),
         ("rush_sun", 50),
     ]
-    has_explicit_flags = any(k in data for k, _ in rush_rules)
     auto_flags = detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied)
+    use_auto_rush = bool(data.get("auto_rush", False))
 
     active_flags = {}
     applied_pcts = []
     for flag_key, pct_val in rush_rules:
-        is_active = bool(data.get(flag_key)) if has_explicit_flags else bool(auto_flags.get(flag_key))
+        if use_auto_rush:
+            is_active = bool(auto_flags.get(flag_key)) or bool(data.get(flag_key))
+        else:
+            is_active = bool(data.get(flag_key))
         active_flags[flag_key] = is_active
         applied_pcts.append(pct_val if is_active else 0)
 
@@ -356,9 +420,10 @@ def calculate():
                 "Rate ($)": res["rate"],
                 "Total Amount ($)": res["amount"]
             }
-            append_final_record_to_master(res["sheet_name"], new_row)
+            synced_github = append_final_record_to_master(res["sheet_name"], new_row)
             saved = True
-            message = f"Saved Final record to sheet '{res['sheet_name']}' in {MASTER_EXCEL}."
+            sync_label = " & synced to GitHub!" if synced_github else " (Local Master Excel)."
+            message = f"Saved Final record to sheet '{res['sheet_name']}'{sync_label}"
         else:
             saved = False
             message = "Tentative selected: Output generated for client, but NOT saved to the Master Excel sheet."
@@ -575,15 +640,14 @@ def download_director_excel():
 
 @app.route("/download-monthly-report")
 def download_monthly_report():
-    if not os.path.exists(MASTER_EXCEL):
-        return "Master Excel workbook has not been created yet.", 404
-
+    source_wb = ensure_master_workbook()
     selected_sheet = request.args.get("sheet", "").strip()
-    source_wb = openpyxl.load_workbook(MASTER_EXCEL)
 
     if selected_sheet:
         if selected_sheet not in source_wb.sheetnames:
-            return f"Worksheet '{selected_sheet}' not found in {MASTER_EXCEL}.", 404
+            ws = source_wb.create_sheet(title=selected_sheet[:31])
+            style_master_sheet(ws)
+            source_wb.save(MASTER_EXCEL)
         sheets_to_export = [selected_sheet]
     else:
         sheets_to_export = source_wb.sheetnames
@@ -633,8 +697,7 @@ def download_monthly_report():
 
 @app.route("/download-master-excel")
 def download_master_excel():
-    if not os.path.exists(MASTER_EXCEL):
-        return "Master Excel workbook has not been created yet.", 404
+    ensure_master_workbook()
     return send_file(MASTER_EXCEL, as_attachment=True, download_name=MASTER_EXCEL)
 
 
