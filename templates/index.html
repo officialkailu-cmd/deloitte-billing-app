@@ -79,13 +79,13 @@
     <div class="grid-3">
         <div class="form-group">
             <label>Submission Time (IST — Paste or Type)</label>
-            <input type="text" id="sub_time_ist" placeholder="e.g., 1st Jan 2026 6:17 PM" oninput="updateSheetPreview()">
-            <span class="hint">Supports formats like: 1st Jan 2026 6:17 PM, 27 Nov 2026 4:53 PM, 2026-12-10 15:47</span>
+            <input type="text" id="sub_time_ist" placeholder="e.g., 1st Jan 2026 6:17 PM" oninput="onTimeChanged()" onchange="onTimeChanged()">
+            <span class="hint">Supports: 1st Jan 2026 6:17 PM, 27 Nov 2026 4:53 PM, 2026-12-10 15:47</span>
         </div>
         <div class="form-group">
             <label>Deadline Time (IST — Paste or Type)</label>
-            <input type="text" id="due_time_ist" placeholder="e.g., 2nd Jan 2026 11:00 AM">
-            <span class="hint">Supports natural date/time or YYYY-MM-DD HH:MM</span>
+            <input type="text" id="due_time_ist" placeholder="e.g., 2nd Jan 2026 11:00 AM" oninput="onTimeChanged()" onchange="onTimeChanged()">
+            <span class="hint">Auto-detects all applicable rush fees from IST times</span>
         </div>
         <div class="form-group">
             <label>Complexity (Default: High)</label>
@@ -115,7 +115,7 @@
 
     <!-- Rush Fee Conditions -->
     <div class="rush-box">
-        <label>Rush Fee Conditions (Select any number of rush conditions; all checked options combine automatically):</label>
+        <label>Rush Fee Conditions (Auto-detected from dates + manually editable; all checked conditions add together):</label>
         <div class="rush-options">
             <label><input type="checkbox" id="rush_6_8"> 6–8 Hours Rush (+50%)</label>
             <label><input type="checkbox" id="rush_8_12"> 8–12 Hours Rush (+25%)</label>
@@ -194,6 +194,109 @@ const MONTH_MAP = {
     nov: 10, november: 10,
     dec: 11, december: 11
 };
+
+function parseFlexibleISTToAST(rawStr) {
+    if (!rawStr || !rawStr.trim()) return null;
+    let s = rawStr.trim()
+        .replace(/\b(\d{1,2})(st|nd|rd|th)\b/gi, "$1")
+        .replace(/,/g, " ")
+        .replace(/\b(IST|AST)\b/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    let year, monthIdx, day, hour = 0, minute = 0;
+
+    // Pattern 1: "1 Jan 2026 6:17 PM" or "1 January 2026 18:17"
+    let m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+    if (m) {
+        day = parseInt(m[1], 10);
+        monthIdx = MONTH_MAP[m[2].toLowerCase()];
+        year = parseInt(m[3], 10);
+        hour = parseInt(m[4], 10);
+        minute = parseInt(m[5], 10);
+        const ampm = m[6] ? m[6].toUpperCase() : null;
+        if (ampm === "PM" && hour < 12) hour += 12;
+        if (ampm === "AM" && hour === 12) hour = 0;
+    }
+
+    // Pattern 2: "2026-12-10 15:47" or "2026-12-10T15:47" or "2026-12-10 03:47 PM"
+    if (monthIdx === undefined) {
+        m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[T\s]+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+        if (m) {
+            year = parseInt(m[1], 10);
+            monthIdx = parseInt(m[2], 10) - 1;
+            day = parseInt(m[3], 10);
+            hour = parseInt(m[4], 10);
+            minute = parseInt(m[5], 10);
+            const ampm = m[6] ? m[6].toUpperCase() : null;
+            if (ampm === "PM" && hour < 12) hour += 12;
+            if (ampm === "AM" && hour === 12) hour = 0;
+        }
+    }
+
+    // Pattern 3: "10/12/2026 18:30" or "10-12-2026 6:30 PM" (DD/MM/YYYY)
+    if (monthIdx === undefined) {
+        m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+        if (m) {
+            day = parseInt(m[1], 10);
+            monthIdx = parseInt(m[2], 10) - 1;
+            year = parseInt(m[3], 10);
+            hour = parseInt(m[4], 10);
+            minute = parseInt(m[5], 10);
+            const ampm = m[6] ? m[6].toUpperCase() : null;
+            if (ampm === "PM" && hour < 12) hour += 12;
+            if (ampm === "AM" && hour === 12) hour = 0;
+        }
+    }
+
+    if (monthIdx === undefined || isNaN(year) || isNaN(day)) return null;
+    const istUTCms = Date.UTC(year, monthIdx, day, hour, minute, 0);
+    // AST (UTC-4) is 9.5 hours behind IST (UTC+5:30)
+    return new Date(istUTCms - (9.5 * 60 * 60 * 1000));
+}
+
+function onTimeChanged() {
+    updateSheetPreview();
+    autoDetectRushFromIST();
+}
+
+function autoDetectRushFromIST() {
+    const subIstStr = document.getElementById("sub_time_ist").value;
+    const dueIstStr = document.getElementById("due_time_ist").value;
+    const subAst = parseFlexibleISTToAST(subIstStr);
+    const dueAst = parseFlexibleISTToAST(dueIstStr);
+    if (!subAst || !dueAst) return;
+
+    let effSub = new Date(subAst.getTime());
+    let cutoffApplied = false;
+    if (effSub.getUTCHours() >= 17) {
+        effSub.setUTCDate(effSub.getUTCDate() + 1);
+        effSub.setUTCHours(8, 0, 0, 0);
+        cutoffApplied = true;
+    }
+
+    const diffHours = (dueAst - effSub) / (1000 * 60 * 60);
+    document.getElementById("rush_6_8").checked = (diffHours > 0 && diffHours <= 8);
+    document.getElementById("rush_8_12").checked = (diffHours > 8 && diffHours <= 12);
+
+    const isDifferentDay = (
+        effSub.getUTCFullYear() !== dueAst.getUTCFullYear() ||
+        effSub.getUTCMonth() !== dueAst.getUTCMonth() ||
+        effSub.getUTCDate() !== dueAst.getUTCDate()
+    );
+    document.getElementById("rush_overnight").checked = (cutoffApplied || isDifferentDay);
+
+    let sat = false, sun = false;
+    let cursor = new Date(Date.UTC(effSub.getUTCFullYear(), effSub.getUTCMonth(), effSub.getUTCDate()));
+    const endDay = new Date(Date.UTC(dueAst.getUTCFullYear(), dueAst.getUTCMonth(), dueAst.getUTCDate()));
+    while (cursor <= endDay) {
+        if (cursor.getUTCDay() === 6) sat = true;
+        if (cursor.getUTCDay() === 0) sun = true;
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+    document.getElementById("rush_sat").checked = sat;
+    document.getElementById("rush_sun").checked = sun;
+}
 
 function clearFormInputs() {
     document.getElementById("request_id").value = "";
@@ -305,6 +408,13 @@ function getPayload(saveRecord = false) {
 }
 
 async function processBilling(saveRecord) {
+    // Ensure auto-detection runs if dates are present and no rush box was manually ticked yet
+    const anyChecked = ["rush_6_8", "rush_8_12", "rush_overnight", "rush_sat", "rush_sun"]
+        .some(id => document.getElementById(id).checked);
+    if (!anyChecked) {
+        autoDetectRushFromIST();
+    }
+
     const payload = getPayload(saveRecord);
     const res = await fetch("/calculate", {
         method: "POST",
