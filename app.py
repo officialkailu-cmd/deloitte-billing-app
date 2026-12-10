@@ -1,16 +1,23 @@
 from flask import Flask, render_template, request, jsonify, send_file
 from datetime import datetime, timedelta
 import calendar
+import base64
 import re
 import pandas as pd
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 import pytz
+import requests
 import io
 import os
 
 app = Flask(__name__)
-MASTER_EXCEL = "deloitte_billing_records.xlsx"
+LOCAL_MASTER_EXCEL = "deloitte_billing_records.xlsx"
+
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "").strip()
+GITHUB_BRANCH = os.environ.get("GITHUB_BRANCH", "main").strip()
+GITHUB_EXCEL_PATH = os.environ.get("GITHUB_EXCEL_PATH", "billing_data/deloitte_billing_records.xlsx").strip()
 
 IST = pytz.timezone("Asia/Kolkata")
 AST = pytz.timezone("America/Halifax")
@@ -21,11 +28,51 @@ MASTER_COLUMNS = [
     "Deadline (IST)", "Deadline (AST)",
     "Complexity", "ASG PP", "No. of Slides", "Base Hours",
     "Rush 6-8%", "Rush 8-12%", "Rush Overnight%", "Rush Sat%", "Rush Sun%",
-    "Total Rush %", "Final Hours", "Rate ($)", "Total Amount ($)"
+    "Total Rush %", "Final Hours", "Rate (\$)", "Total Amount (\$)"
 ]
 
 
-def get_month_sheet_name(request_id: str, sub_ist_str: str = "") -> str:
+def parse_flexible_datetime(raw_text: str):
+    """
+    Parses flexible pasted or typed date-time strings such as:
+    '1st Jan 2026 6:17 PM', '27 Nov 2026 4:53 PM', '10/12/2026 18:30', '2026-12-10 15:47'
+    """
+    if not raw_text or not str(raw_text).strip():
+        return None
+    s = str(raw_text).strip()
+    s = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(IST|AST)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[,\t]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
+    formats = [
+        "%d %B %Y %I:%M %p",
+        "%d %b %Y %I:%M %p",
+        "%B %d %Y %I:%M %p",
+        "%b %d %Y %I:%M %p",
+        "%d %B %Y %H:%M",
+        "%d %b %Y %H:%M",
+        "%B %d %Y %H:%M",
+        "%b %d %Y %H:%M",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %I:%M %p",
+        "%d-%m-%Y %H:%M",
+        "%d-%m-%Y %I:%M %p",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y %I:%M %p",
+        "%m/%d/%Y %H:%M",
+        "%m/%d/%Y %I:%M %p",
+    ]
+    for fmt in formats:
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def get_month_sheet_name(request_id: str, sub_dt_ist=None) -> str:
     """
     Derives sheet name as 'YYYY MonthName' (e.g., '2026 November', '2026 December')
     from the first 4 digits (YYMM) of Request ID. Falls back to Submission (IST)
@@ -41,12 +88,8 @@ def get_month_sheet_name(request_id: str, sub_ist_str: str = "") -> str:
             month_name = calendar.month_name[mm]
             return f"{year} {month_name}"
 
-    if sub_ist_str:
-        try:
-            dt = datetime.strptime(sub_ist_str, "%Y-%m-%dT%H:%M")
-            return f"{dt.year} {calendar.month_name[dt.month]}"
-        except ValueError:
-            pass
+    if isinstance(sub_dt_ist, datetime):
+        return f"{sub_dt_ist.year} {calendar.month_name[sub_dt_ist.month]}"
 
     now = datetime.now()
     return f"{now.year} {calendar.month_name[now.month]}"
@@ -71,14 +114,73 @@ def style_master_sheet(ws):
         ws.column_dimensions[openpyxl.utils.get_column_letter(c_idx)].width = 20
 
 
+def fetch_master_workbook_from_github():
+    """Fetches existing master Excel file and its SHA from GitHub if configured."""
+    if not (GITHUB_TOKEN and GITHUB_REPO):
+        return None, None
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{GITHUB_EXCEL_PATH}"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json"
+    }
+    resp = requests.get(url, headers=headers, params={"ref": GITHUB_BRANCH}, timeout=15)
+    if resp.status_code == 200:
+        payload = resp.json()
+        raw_bytes = base64.b64decode(payload["content"])
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes))
+        return wb, payload.get("sha")
+    if resp.status_code == 404:
+        return openpyxl.Workbook(), None
+    resp.raise_for_status()
+    return None, None
+
+
+def push_master_workbook_to_github(wb, sha=None, commit_msg="Update Deloitte billing records"):
+    """Saves workbook bytes and commits directly to the configured GitHub repository."""
+    if not (GITHUB_TOKEN and GITHUB_REPO):
+        return False
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    encoded_content = base64.b64encode(buf.read()).decode("utf-8")
+
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{GITHUB_EXCEL_PATH}"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json"
+    }
+    body = {
+        "message": commit_msg,
+        "content": encoded_content,
+        "branch": GITHUB_BRANCH
+    }
+    if sha:
+        body["sha"] = sha
+
+    resp = requests.put(url, headers=headers, json=body, timeout=20)
+    resp.raise_for_status()
+    return True
+
+
 def append_final_record_to_master(sheet_name: str, new_row: dict):
-    """Appends a Final record into the 'YYYY MonthName' sheet inside MASTER_EXCEL."""
-    if os.path.exists(MASTER_EXCEL):
-        wb = openpyxl.load_workbook(MASTER_EXCEL)
+    """
+    Appends a Final record into the 'YYYY MonthName' sheet and saves to GitHub
+    (when GITHUB_TOKEN & GITHUB_REPO are configured) and local Excel backup.
+    """
+    use_github = bool(GITHUB_TOKEN and GITHUB_REPO)
+    gh_sha = None
+
+    if use_github:
+        wb, gh_sha = fetch_master_workbook_from_github()
+        if wb is None:
+            wb = openpyxl.Workbook()
+    elif os.path.exists(LOCAL_MASTER_EXCEL):
+        wb = openpyxl.load_workbook(LOCAL_MASTER_EXCEL)
     else:
         wb = openpyxl.Workbook()
-        default_sheet = wb.active
-        default_sheet.title = "_temp"
+
+    if "Sheet" in wb.sheetnames and len(wb.sheetnames) == 1 and wb["Sheet"].max_row == 1 and wb["Sheet"].cell(1, 1).value is None:
+        wb["Sheet"].title = "_temp"
 
     if sheet_name in wb.sheetnames:
         ws = wb[sheet_name]
@@ -119,21 +221,29 @@ def append_final_record_to_master(sheet_name: str, new_row: dict):
         if c_idx == 1:
             t_cell.value = "TOTAL"
             t_cell.font = total_font
-        elif col_name in ["Base Hours", "Final Hours", "Total Amount ($)"]:
+        elif col_name in ["Base Hours", "Final Hours", "Total Amount (\$)"]:
             col_letter = openpyxl.utils.get_column_letter(c_idx)
             t_cell.value = f"=SUM({col_letter}{first_data_row}:{col_letter}{last_data_row})"
             t_cell.font = total_font
-            t_cell.number_format = "$#,##0" if col_name == "Total Amount ($)" else "0.0"
+            t_cell.number_format = "$#,##0" if col_name == "Total Amount (\$)" else "0.0"
 
-    wb.save(MASTER_EXCEL)
+    wb.save(LOCAL_MASTER_EXCEL)
+
+    if use_github:
+        push_master_workbook_to_github(
+            wb,
+            sha=gh_sha,
+            commit_msg=f"Add Final record {new_row.get('Request ID', '')} to {sheet_name}"
+        )
+        return "github"
+    return "local"
 
 
-def ist_to_ast_naive(dt_str: str):
-    """Converts a naive IST datetime string (YYYY-MM-DDTHH:MM) to naive AST datetime."""
-    if not dt_str:
+def ist_naive_to_ast_naive(naive_ist_dt):
+    """Converts a naive IST datetime object to naive AST datetime object."""
+    if not isinstance(naive_ist_dt, datetime):
         return None
-    naive_ist = datetime.strptime(dt_str, "%Y-%m-%dT%H:%M")
-    aware_ist = IST.localize(naive_ist)
+    aware_ist = IST.localize(naive_ist_dt)
     aware_ast = aware_ist.astimezone(AST)
     return aware_ast.replace(tzinfo=None)
 
@@ -164,9 +274,9 @@ def detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied: bool) -> 
 
     cur_date = eff_sub_dt.date()
     while cur_date <= due_ast_dt.date():
-        if cur_date.weekday() == 5:      # Saturday
+        if cur_date.weekday() == 5:
             flags["rush_sat"] = True
-        elif cur_date.weekday() == 6:    # Sunday
+        elif cur_date.weekday() == 6:
             flags["rush_sun"] = True
         cur_date += timedelta(days=1)
 
@@ -193,15 +303,19 @@ def compute_metrics(data: dict) -> dict:
     match_pct = round((hours_slides / hours_spp) * 100) if hours_spp > 0 else 0
     base_hours = (hours_spp + hours_slides) / 2.0
 
-    sub_ist_str = data.get("sub_time_ist", "")
-    due_ist_str = data.get("due_time_ist", "")
+    raw_sub_ist = data.get("sub_time_ist", "")
+    raw_due_ist = data.get("due_time_ist", "")
 
-    sub_ast_dt = ist_to_ast_naive(sub_ist_str)
-    due_ast_dt = ist_to_ast_naive(due_ist_str)
+    sub_ist_dt = parse_flexible_datetime(raw_sub_ist)
+    due_ist_dt = parse_flexible_datetime(raw_due_ist)
+
+    sub_ast_dt = ist_naive_to_ast_naive(sub_ist_dt)
+    due_ast_dt = ist_naive_to_ast_naive(due_ist_dt)
 
     sub_ast_display = ""
     due_ast_display = ""
     eff_sub_display = ""
+    eff_sub_ist_display = ""
     eff_sub_dt = None
     cutoff_applied = False
     turnaround_hours = 0.0
@@ -209,17 +323,18 @@ def compute_metrics(data: dict) -> dict:
     if sub_ast_dt:
         sub_ast_display = sub_ast_dt.strftime("%Y-%m-%d %I:%M %p AST")
         eff_sub_dt = sub_ast_dt
+        # Rule: Submissions after 5:00 PM (17:00) AST roll over to 8:00 AM AST next day
         if sub_ast_dt.hour >= 17:
             eff_sub_dt = (sub_ast_dt + timedelta(days=1)).replace(hour=8, minute=0, second=0)
             cutoff_applied = True
         eff_sub_display = eff_sub_dt.strftime("%Y-%m-%d %I:%M %p AST")
+        eff_sub_ist_dt = AST.localize(eff_sub_dt).astimezone(IST).replace(tzinfo=None)
+        eff_sub_ist_display = eff_sub_ist_dt.strftime("%Y-%m-%d %I:%M %p IST")
 
         if due_ast_dt:
             due_ast_display = due_ast_dt.strftime("%Y-%m-%d %I:%M %p AST")
             turnaround_hours = round((due_ast_dt - eff_sub_dt).total_seconds() / 3600.0, 2)
 
-    # If caller sends explicit rush flags (e.g., from UI checkboxes), honor all checked ones;
-    # if none were passed explicitly, auto-detect all applicable rush flags from timestamps.
     has_explicit_flags = any(
         k in data for k in ["rush_6_8", "rush_8_12", "rush_overnight", "rush_sat", "rush_sun"]
     )
@@ -237,7 +352,6 @@ def compute_metrics(data: dict) -> dict:
         f_sat = auto_flags["rush_sat"]
         f_sun = auto_flags["rush_sun"]
 
-    # Every applicable condition contributes its percentage independently
     r_6_8 = 50 if f_6_8 else 0
     r_8_12 = 25 if f_8_12 else 0
     r_overnight = 40 if f_overnight else 0
@@ -248,7 +362,7 @@ def compute_metrics(data: dict) -> dict:
     final_hours = base_hours * (1 + (total_rush_pct / 100.0))
     amount = round(final_hours * rate)
 
-    sheet_name = get_month_sheet_name(data.get("request_id", ""), sub_ist_str)
+    sheet_name = get_month_sheet_name(data.get("request_id", ""), sub_ist_dt)
 
     return {
         "status": status,
@@ -283,14 +397,60 @@ def compute_metrics(data: dict) -> dict:
         "final_hours": round(final_hours, 1),
         "rate": int(rate),
         "amount": amount,
-        "sub_ist_display": sub_ist_str.replace("T", " ") + " IST" if sub_ist_str else "",
-        "due_ist_display": due_ist_str.replace("T", " ") + " IST" if due_ist_str else "",
+        "sub_ist_parsed": sub_ist_dt is not None,
+        "due_ist_parsed": due_ist_dt is not None,
+        "sub_ist_display": sub_ist_dt.strftime("%Y-%m-%d %I:%M %p IST") if sub_ist_dt else raw_sub_ist,
+        "due_ist_display": due_ist_dt.strftime("%Y-%m-%d %I:%M %p IST") if due_ist_dt else raw_due_ist,
         "sub_ast_display": sub_ast_display,
         "due_ast_display": due_ast_display,
         "effective_sub": eff_sub_display,
+        "effective_sub_ist": eff_sub_ist_display,
         "cutoff_applied": cutoff_applied,
         "turnaround_hours": turnaround_hours
     }
+
+
+@app.route("/parse-time", methods=["POST"])
+def parse_time_endpoint():
+    """Live helper endpoint so pasting any date/time string immediately updates AST & rush flags."""
+    data = request.json or {}
+    sub_ist_dt = parse_flexible_datetime(data.get("sub_time_ist", ""))
+    due_ist_dt = parse_flexible_datetime(data.get("due_time_ist", ""))
+
+    sub_ast_dt = ist_naive_to_ast_naive(sub_ist_dt)
+    due_ast_dt = ist_naive_to_ast_naive(due_ist_dt)
+
+    cutoff_applied = False
+    eff_sub_dt = None
+    eff_sub_ast_str = ""
+    eff_sub_ist_str = ""
+    turnaround_hours = 0.0
+
+    if sub_ast_dt:
+        eff_sub_dt = sub_ast_dt
+        if sub_ast_dt.hour >= 17:
+            eff_sub_dt = (sub_ast_dt + timedelta(days=1)).replace(hour=8, minute=0, second=0)
+            cutoff_applied = True
+        eff_sub_ast_str = eff_sub_dt.strftime("%Y-%m-%d %I:%M %p AST")
+        eff_ist = AST.localize(eff_sub_dt).astimezone(IST).replace(tzinfo=None)
+        eff_sub_ist_str = eff_ist.strftime("%Y-%m-%d %I:%M %p IST")
+        if due_ast_dt:
+            turnaround_hours = round((due_ast_dt - eff_sub_dt).total_seconds() / 3600.0, 2)
+
+    flags = detect_multiple_rush_flags(eff_sub_dt, due_ast_dt, cutoff_applied)
+    return jsonify({
+        "sub_valid": sub_ist_dt is not None,
+        "due_valid": due_ist_dt is not None,
+        "sub_ist_norm": sub_ist_dt.strftime("%Y-%m-%d %I:%M %p IST") if sub_ist_dt else "",
+        "due_ist_norm": due_ist_dt.strftime("%Y-%m-%d %I:%M %p IST") if due_ist_dt else "",
+        "sub_ast": sub_ast_dt.strftime("%Y-%m-%d %I:%M %p AST") if sub_ast_dt else "",
+        "due_ast": due_ast_dt.strftime("%Y-%m-%d %I:%M %p AST") if due_ast_dt else "",
+        "effective_sub_ast": eff_sub_ast_str,
+        "effective_sub_ist": eff_sub_ist_str,
+        "cutoff_applied": cutoff_applied,
+        "turnaround_hours": turnaround_hours,
+        "rush_flags": flags
+    })
 
 
 @app.route("/")
@@ -303,7 +463,7 @@ def calculate():
     data = request.json
     res = compute_metrics(data)
     saved = False
-    message = "Calculated in Tentative mode (not saved to Master Excel)."
+    message = "Calculated in Tentative mode (not saved to Master sheet)."
 
     if data.get("save_record"):
         if res["status"] == "Final":
@@ -330,15 +490,18 @@ def calculate():
                 "Rush Sun%": f"{res['r_sun']}%",
                 "Total Rush %": f"{res['total_rush_pct']}%",
                 "Final Hours": res["final_hours"],
-                "Rate ($)": res["rate"],
-                "Total Amount ($)": res["amount"]
+                "Rate (\$)": res["rate"],
+                "Total Amount (\$)": res["amount"]
             }
-            append_final_record_to_master(res["sheet_name"], new_row)
+            storage_mode = append_final_record_to_master(res["sheet_name"], new_row)
             saved = True
-            message = f"Saved Final record to sheet '{res['sheet_name']}' in {MASTER_EXCEL}."
+            if storage_mode == "github":
+                message = f"Saved Final record to '{res['sheet_name']}' in GitHub ({GITHUB_REPO}/{GITHUB_EXCEL_PATH})."
+            else:
+                message = f"Saved Final record to '{res['sheet_name']}' in local {LOCAL_MASTER_EXCEL}."
         else:
             saved = False
-            message = "Tentative selected: Output generated for client, but NOT saved to the Master Excel sheet."
+            message = "Tentative selected: Output generated for client, but NOT saved to the Master sheet."
 
     res["saved"] = saved
     res["save_message"] = message
@@ -540,7 +703,7 @@ def download_director_excel():
     c28c.font = font_bold
     c28c.fill = fill_grey
     c28c.alignment = align_center
-    c28c.number_format = "$#,##0"
+    c28c.number_format = "\$#,##0"
     c28c.border = border_all
 
     output = io.BytesIO()
@@ -550,18 +713,28 @@ def download_director_excel():
     return send_file(output, as_attachment=True, download_name=filename)
 
 
+def load_source_workbook():
+    """Loads workbook from GitHub if configured, otherwise from local master Excel."""
+    if GITHUB_TOKEN and GITHUB_REPO:
+        wb, _ = fetch_master_workbook_from_github()
+        if wb is not None:
+            return wb
+    if os.path.exists(LOCAL_MASTER_EXCEL):
+        return openpyxl.load_workbook(LOCAL_MASTER_EXCEL, data_only=False)
+    return None
+
+
 @app.route("/download-monthly-report")
 def download_monthly_report():
-    """Exports the selected 'YYYY MonthName' sheet (or all monthly sheets) from MASTER_EXCEL."""
-    if not os.path.exists(MASTER_EXCEL):
-        return "Master Excel workbook has not been created yet.", 404
+    """Exports the selected 'YYYY MonthName' sheet (or all sheets) from the master workbook."""
+    source_wb = load_source_workbook()
+    if source_wb is None:
+        return "Master workbook has not been created yet.", 404
 
     selected_sheet = request.args.get("sheet", "").strip()
-    source_wb = openpyxl.load_workbook(MASTER_EXCEL)
-
     if selected_sheet:
         if selected_sheet not in source_wb.sheetnames:
-            return f"Worksheet '{selected_sheet}' not found in {MASTER_EXCEL}.", 404
+            return f"Worksheet '{selected_sheet}' not found in master workbook.", 404
         sheets_to_export = [selected_sheet]
     else:
         sheets_to_export = source_wb.sheetnames
@@ -611,9 +784,13 @@ def download_monthly_report():
 
 @app.route("/download-master-excel")
 def download_master_excel():
-    if not os.path.exists(MASTER_EXCEL):
-        return "Master Excel workbook has not been created yet.", 404
-    return send_file(MASTER_EXCEL, as_attachment=True, download_name=MASTER_EXCEL)
+    source_wb = load_source_workbook()
+    if source_wb is None:
+        return "Master workbook has not been created yet.", 404
+    buf = io.BytesIO()
+    source_wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name=LOCAL_MASTER_EXCEL)
 
 
 if __name__ == "__main__":
